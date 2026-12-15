@@ -13,7 +13,7 @@ export type CreateRun =
 
 export async function createRun(
   sql: Sql,
-  input: { pipelineId: string; trigger: TriggerKind | 'manual'; payload: unknown; idempotencyKey?: string | null },
+  input: { pipelineId: string; accountId?: string; trigger: TriggerKind | 'manual'; payload: unknown; idempotencyKey?: string | null },
 ): Promise<CreateRun> {
   return sql.begin(async (tx) => {
     // The account row lock makes the quota check and the insert one step, so
@@ -23,7 +23,7 @@ export async function createRun(
       from pipelines p join accounts a on a.id = p.account_id
       where p.id = ${input.pipelineId}
       for update of a`
-    if (!p) return { ok: false, status: 404, error: 'Pipeline not found' }
+    if (!p || (input.accountId && p.account_id !== input.accountId)) return { ok: false, status: 404, error: 'Pipeline not found' }
     if (!p.enabled && input.trigger !== 'manual') return { ok: false, status: 409, error: 'Pipeline is disabled' }
 
     if (input.idempotencyKey) {

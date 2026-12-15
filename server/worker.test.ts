@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { SQL } from 'bun'
 import type { Step } from '../src/lib/types'
-import { apiRoutes, checkGraph, DEV_ACCOUNT } from './api'
+import { apiRoutes, checkGraph } from './api'
 import { isPrivateAddress, render } from './actions'
 import { matches, parseCron } from './cron'
 import { json, type Sql } from './db'
@@ -10,6 +10,7 @@ import { createRun } from './runs'
 import { claim, fireCron, processOne, reclaimStale, type WorkerOptions } from './worker'
 
 const ADMIN = process.env.TEST_ADMIN_URL ?? 'postgres://hooky:hooky@127.0.0.1:5433/postgres'
+const ACCOUNT = 'acct_test'
 const URL_ = process.env.TEST_DATABASE_URL ?? 'postgres://hooky:hooky@127.0.0.1:5433/hooky_test'
 
 let sql: Sql
@@ -55,8 +56,8 @@ afterAll(async () => {
 beforeEach(async () => {
   for (const k of Object.keys(hits)) delete hits[k]
   if (!dbReady) return
-  await sql`truncate accounts, pipelines, runs, step_runs, logs, cron_ticks cascade`
-  await sql`insert into accounts (id) values (${DEV_ACCOUNT})`
+  await sql`truncate accounts, users, sessions, pipelines, runs, step_runs, logs, cron_ticks cascade`
+  await sql`insert into accounts (id) values (${ACCOUNT})`
 })
 
 const opts: WorkerOptions = { env: { allowPrivateNetwork: true, timeoutMs: 2000 }, backoff: [0, 0] }
@@ -64,7 +65,7 @@ const step = (id: string, kind: Step['kind'], config: Record<string, string> = {
 
 async function pipeline(id: string, steps: Step[], edges: [string, string][], extra: { enabled?: boolean } = {}) {
   const graph = { steps, edges: edges.map(([from, to], i) => ({ id: `e${i}`, from, to })) }
-  await sql`insert into pipelines (id, account_id, name, enabled, graph) values (${id}, ${DEV_ACCOUNT}, ${id}, ${extra.enabled !== false}, ${json(graph)}::text::jsonb)`
+  await sql`insert into pipelines (id, account_id, name, enabled, graph) values (${id}, ${ACCOUNT}, ${id}, ${extra.enabled !== false}, ${json(graph)}::text::jsonb)`
 }
 
 const diamond = (b: string, j = `${base}/ok`) =>
@@ -214,27 +215,74 @@ describe('worker', () => {
 })
 
 describe('api', () => {
+  type Routes = ReturnType<typeof apiRoutes>
+  const call = (routes: Routes, method: string, path: string, opts: { body?: unknown; cookie?: string; origin?: string; params?: Record<string, string> } = {}) => {
+    const route = (Object.keys(routes) as (keyof Routes)[]).find((k) => {
+      const re = new RegExp('^' + String(k).replace(/:[a-z]+/g, '[^/]+').replace('*', '.*') + '$')
+      return re.test(path)
+    })!
+    const headers: Record<string, string> = {}
+    if (opts.cookie) headers.cookie = opts.cookie
+    if (opts.origin) headers.origin = opts.origin
+    const req = new Request(`http://x${path}`, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) })
+    return (routes[route] as Record<string, (r: never) => Promise<Response>>)[method]!(Object.assign(req, { params: opts.params ?? {} }) as never)
+  }
+  const signUp = async (routes: Routes, email: string) => {
+    const res = await call(routes, 'POST', '/api/auth/signup', { body: { email, password: 'correct horse battery' } })
+    expect(res.status).toBe(201)
+    return res.headers.get('set-cookie')!.split(';')[0]!
+  }
+  const steps = () => [step('t', 'webhook', { path: '/orders' }), step('a', 'http', { url: `${base}/a` }), step('b', 'http', { url: `${base}/b` })]
+
   dbTest('saves a pipeline, rejects a cycle, and accepts a webhook', async () => {
     const routes = apiRoutes(sql)
-    const put = (id: string, body: unknown) =>
-      routes['/api/pipelines/:id'].PUT(Object.assign(new Request(`http://x/api/pipelines/${id}`, { method: 'PUT', body: JSON.stringify(body) }), { params: { id } }) as never)
-    const steps = [step('t', 'webhook', { path: '/orders' }), step('a', 'http', { url: `${base}/a` }), step('b', 'http', { url: `${base}/b` })]
-    const good = await put('pw', { name: 'Orders', steps, edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }] })
-    expect(good.status).toBe(201)
-    const cyclic = await put('pw', { name: 'Orders', steps, edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }, { id: '3', from: 'b', to: 'a' }] })
-    expect(cyclic.status).toBe(422)
+    const cookie = await signUp(routes, 'ana@example.com')
+    const put = (body: unknown) => call(routes, 'PUT', '/api/pipelines/pw', { body, cookie, params: { id: 'pw' } })
+    expect((await put({ name: 'Orders', steps: steps(), edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }] })).status).toBe(201)
+    expect((await put({ name: 'Orders', steps: steps(), edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }, { id: '3', from: 'b', to: 'a' }] })).status).toBe(422)
 
-    const hook = (path: string) => routes['/h/*'].POST(new Request(`http://x/h/pw${path}`, { method: 'POST', body: '{"id":"o1"}' }))
-    expect((await hook('/wrong')).status).toBe(404)
-    const ok = await hook('/orders')
+    expect((await call(routes, 'POST', '/h/pw/wrong', { body: { id: 'o1' } })).status).toBe(404)
+    const ok = await call(routes, 'POST', '/h/pw/orders', { body: { id: 'o1' } })
     expect(ok.status).toBe(202)
     const { runId } = (await ok.json()) as { runId: string }
     await drain()
-    const detail = await routes['/api/runs/:id'].GET(Object.assign(new Request(`http://x/api/runs/${runId}`), { params: { id: runId } }) as never)
+    const detail = await call(routes, 'GET', `/api/runs/${runId}`, { cookie, params: { id: runId } })
     const body = (await detail.json()) as { status: string; payload: unknown; logs: unknown[] }
     expect(body.status).toBe('success')
     expect(body.payload).toEqual({ id: 'o1' })
     expect(body.logs.length).toBeGreaterThan(2)
+  })
+
+  dbTest('keeps accounts apart', async () => {
+    const routes = apiRoutes(sql)
+    const ana = await signUp(routes, 'ana@example.com')
+    const bo = await signUp(routes, 'bo@example.com')
+    await call(routes, 'PUT', '/api/pipelines/pa', { body: { name: 'Ana', steps: steps(), edges: [{ id: '1', from: 't', to: 'a' }] }, cookie: ana, params: { id: 'pa' } })
+    expect((await call(routes, 'GET', '/api/pipelines/pa', { cookie: bo, params: { id: 'pa' } })).status).toBe(404)
+    expect((await call(routes, 'PUT', '/api/pipelines/pa', { body: { name: 'Taken', steps: steps(), edges: [] }, cookie: bo, params: { id: 'pa' } })).status).toBe(404)
+    expect((await call(routes, 'POST', '/api/pipelines/pa/runs', { body: {}, cookie: bo, params: { id: 'pa' } })).status).toBe(404)
+    expect(((await (await call(routes, 'GET', '/api/pipelines', { cookie: bo })).json()) as unknown[]).length).toBe(0)
+    expect((await call(routes, 'GET', '/api/pipelines', {})).status).toBe(401)
+  })
+
+  dbTest('signs in and out, refuses wrong passwords and cross-site writes', async () => {
+    const routes = apiRoutes(sql)
+    await signUp(routes, 'ana@example.com')
+    expect((await call(routes, 'POST', '/api/auth/signup', { body: { email: 'ANA@example.com', password: 'correct horse battery' } })).status).toBe(409)
+    expect((await call(routes, 'POST', '/api/auth/signup', { body: { email: 'cy@example.com', password: 'short' } })).status).toBe(422)
+    expect((await call(routes, 'POST', '/api/auth/login', { body: { email: 'ana@example.com', password: 'wrong password!' } })).status).toBe(401)
+    const login = await call(routes, 'POST', '/api/auth/login', { body: { email: 'Ana@Example.com', password: 'correct horse battery' } })
+    expect(login.status).toBe(200)
+    const set = login.headers.get('set-cookie')!
+    expect(set).toContain('HttpOnly')
+    expect(set).toContain('SameSite=Lax')
+    const cookie = set.split(';')[0]!
+    expect((await call(routes, 'GET', '/api/auth/me', { cookie })).status).toBe(200)
+    expect((await call(routes, 'PUT', '/api/pipelines/px', { body: { steps: steps(), edges: [] }, cookie, origin: 'https://evil.example', params: { id: 'px' } })).status).toBe(403)
+    await call(routes, 'POST', '/api/auth/logout', { cookie })
+    expect((await call(routes, 'GET', '/api/auth/me', { cookie })).status).toBe(401)
+    const [row] = await sql`select count(*)::int as n from sessions where token_hash = ${cookie.split('=')[1]!}`
+    expect(row.n).toBe(0)
   })
 })
 

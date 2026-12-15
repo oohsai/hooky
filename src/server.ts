@@ -8,7 +8,7 @@ let api = {}
 if (process.env.DATABASE_URL) {
   const sql = connect()
   await migrate(sql)
-  api = apiRoutes(sql, { token: process.env.HOOKY_API_TOKEN })
+  api = apiRoutes(sql, { secureCookies: process.env.NODE_ENV === 'production' })
 }
 
 const server = Bun.serve({
