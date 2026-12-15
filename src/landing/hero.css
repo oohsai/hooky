@@ -1,0 +1,217 @@
+/* Landing hero. Wide: corner bleed, the editor window off the right and
+   bottom, the run card straddling its left edge. Compact: the window off the
+   right, the run card over the canvas under the graph. */
+@keyframes hk-flow {
+  to { stroke-dashoffset: -16; }
+}
+@keyframes hk-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(45, 91, 255, 0.35), var(--ss-shadow-card); }
+  100% { box-shadow: 0 0 0 10px rgba(45, 91, 255, 0), var(--ss-shadow-card); }
+}
+
+.hk-hero {
+  & .ss-stage {
+    --gutter: 40px;
+    overflow: hidden;
+    border-radius: 16px;
+    background: var(--ss-well);
+  }
+
+  .hk-hero__window {
+    position: absolute;
+    top: var(--gutter);
+    left: 176px;
+    width: 880px;
+    height: 440px;
+    box-shadow: var(--ss-shadow-hero);
+  }
+  & .ss-stage[data-layout="compact"] {
+    --gutter: 16px;
+  }
+  & .ss-stage[data-layout="compact"] .hk-hero__window {
+    left: var(--gutter);
+    width: 400px;
+    height: 400px;
+  }
+
+  .hk-hero__canvas {
+    position: relative;
+    height: 100%;
+    background-color: var(--ss-canvas);
+    background-image: radial-gradient(circle at 1px 1px, rgba(0, 0, 0, 0.09) 1px, transparent 0);
+    background-size: 20px 20px;
+  }
+
+  .hk-hero__edges {
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+  }
+  .hk-hero__edges path {
+    fill: none;
+    stroke: rgba(0, 0, 0, 0.18);
+    stroke-width: 1.5;
+    transition: stroke 0.3s ease;
+  }
+  .hk-hero__edges path[data-state="flow"] {
+    stroke: var(--ss-accent);
+    stroke-dasharray: 5 3;
+    animation: hk-flow 0.5s linear infinite;
+  }
+  .hk-hero__edges path[data-state="done"] {
+    stroke: color-mix(in srgb, var(--ss-accent) 55%, #fff);
+  }
+
+  .hk-hero__node {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 12px;
+    border-radius: 10px;
+    background: var(--ss-surface);
+    box-shadow: var(--ss-shadow-card), 0 0 0 1px var(--ss-line);
+    transition: box-shadow 0.3s ease;
+  }
+  .hk-hero__node[data-phase="running"] {
+    box-shadow: 0 0 0 1.5px var(--ss-accent), var(--ss-shadow-card);
+  }
+  .hk-hero__node[data-pulse] {
+    animation: hk-pulse 0.9s ease-out;
+  }
+  & .ss-stage[data-layout="compact"] .hk-hero__node {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .hk-hero__tile {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    color: var(--ss-icon);
+    background: var(--ss-canvas);
+  }
+  .hk-hero__tile[data-kind="webhook"] {
+    color: var(--ss-accent-text);
+    background: var(--ss-accent-soft);
+  }
+  & .ss-stage[data-layout="compact"] .hk-hero__tile {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+
+  .hk-hero__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+  .hk-hero__name {
+    overflow: hidden;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--ss-text-strong);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  & .ss-stage[data-layout="compact"] .hk-hero__name { font-size: 12px; }
+  .hk-hero__meta {
+    white-space: nowrap;
+    font-family: var(--ss-mono);
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--ss-text);
+  }
+
+  /* At rest an empty ring: not run yet */
+  .hk-hero__check { flex: none; }
+
+  /* The run card: the satellite */
+  .hk-hero__card {
+    position: absolute;
+    left: var(--gutter);
+    bottom: var(--gutter);
+    width: 272px;
+    padding: 12px 14px 14px;
+    border-radius: 12px;
+    background: var(--ss-raised);
+    box-shadow: var(--ss-shadow-satellite);
+  }
+  /* Compact: the card runs off the bottom, a row past the crop */
+  & .ss-stage[data-layout="compact"] .hk-hero__card {
+    top: 270px;
+    right: var(--gutter);
+    bottom: auto;
+    width: auto;
+  }
+
+  .hk-hero__card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+  .hk-hero__card-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ss-text-strong);
+    font-variant-numeric: tabular-nums;
+  }
+  .hk-hero__pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ss-text);
+    background: var(--ss-ink-2);
+    white-space: nowrap;
+  }
+  .hk-hero__pill[data-tone="accent"] { color: var(--ss-accent-text); background: var(--ss-accent-soft); }
+  .hk-hero__pill[data-tone="success"] { color: var(--ss-success-text); background: var(--ss-success-soft); }
+
+  .hk-hero__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 22px;
+  }
+  .hk-hero__row-icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    color: var(--ss-icon);
+  }
+  .hk-hero__track {
+    position: relative;
+    flex: 1;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--ss-ink-1);
+  }
+  .hk-hero__bar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ss-accent) 55%, #fff);
+    opacity: 0;
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition-property: transform, background, opacity;
+    transition-timing-function: linear;
+    transition-duration: 0.3s;
+  }
+  .hk-hero__bar[data-on] { opacity: 1; transform: scaleX(1); }
+  .hk-hero__bar[data-phase="running"] { background: var(--ss-accent); }
+}

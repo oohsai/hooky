@@ -1,0 +1,66 @@
+/* Hooky look, on the Stageshow token vocabulary (--ss-*), so the app and the
+   marketing stages share one set of names. Values follow the kit's light
+   theme, with the inks stepped up one tone for text on white. */
+
+:root {
+  --ss-canvas: #f6f5f4;
+  --ss-surface: #fff;
+  --ss-well: #efeeec;
+  --ss-raised: #fff;
+  --ss-fill: #ebebeb;
+
+  --ss-ink-1: rgba(0, 0, 0, 0.04);
+  --ss-ink-2: rgba(0, 0, 0, 0.06);
+  --ss-ink-3: rgba(0, 0, 0, 0.08);
+  --ss-ink-4: rgba(0, 0, 0, 0.1);
+  --ss-ink-5: rgba(0, 0, 0, 0.15);
+
+  --ss-line: rgba(0, 0, 0, 0.08);
+  --ss-line-faint: rgba(0, 0, 0, 0.05);
+  --ss-text-strong: #1f1f22;
+  --ss-text: #66666b;
+  --ss-text-faint: #8e8e93;
+  --ss-icon: #66666b;
+  --ss-icon-faint: #b8b8bc;
+
+  /* One accent, spent on the thing being acted on */
+  --ss-accent: #2d5bff;
+  --ss-accent-soft: rgba(45, 91, 255, 0.1);
+  --ss-accent-text: #1f45d6;
+
+  --ss-success: #22c55e;
+  --ss-success-soft: rgba(34, 197, 94, 0.12);
+  --ss-success-text: #15803d;
+  --ss-danger: #ef4444;
+  --ss-danger-soft: rgba(239, 68, 68, 0.1);
+  --ss-danger-text: #b91c1c;
+  --ss-warning: #f59e0b;
+  --ss-warning-soft: rgba(245, 158, 11, 0.14);
+  --ss-warning-text: #b45309;
+
+  --ss-shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --ss-shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 4px 16px rgba(0, 0, 0, 0.12), 0 12px 32px rgba(0, 0, 0, 0.08);
+  --ss-shadow-lift: 0 0 0 1px rgba(0, 0, 0, 0.04), 0 12px 28px -6px rgba(50, 50, 93, 0.28), 0 6px 12px -6px rgba(0, 0, 0, 0.16);
+  --ss-shadow-hero: 0 0 0 1px rgba(0, 0, 0, 0.06), 0 30px 60px -12px rgba(50, 50, 93, 0.25), 0 18px 36px -18px rgba(0, 0, 0, 0.3);
+
+  --ss-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ss-mono: "SF Mono", "SFMono-Regular", ui-monospace, Consolas, monospace;
+
+  --ss-radius-sm: 6px;
+  --ss-radius-md: 8px;
+  --ss-radius-lg: 10px;
+  --ss-radius-window: 12px;
+  --ss-radius-pill: 999px;
+
+  --ss-control: 32px;
+  --ss-row: 28px;
+
+  --ease: cubic-bezier(0.19, 1, 0.22, 1);
+}
+
+/* The same look on marketing stages */
+.look-hooky .ss-stage {
+  --ss-accent: #2d5bff;
+  --ss-accent-soft: rgba(45, 91, 255, 0.1);
+  --ss-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
