@@ -6,7 +6,10 @@
     "dev": "bun --hot src/server.ts",
     "build": "bun build src/index.html --outdir dist --minify",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "worker": "bun server/worker.ts",
+    "migrate": "bun server/migrate.ts",
+    "db:up": "docker compose up -d db"
   },
   "dependencies": {
     "lucide-react": "0.468.0",

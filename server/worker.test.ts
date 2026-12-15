@@ -1,0 +1,272 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { SQL } from 'bun'
+import type { Step } from '../src/lib/types'
+import { apiRoutes, checkGraph, DEV_ACCOUNT } from './api'
+import { isPrivateAddress, render } from './actions'
+import { matches, parseCron } from './cron'
+import { json, type Sql } from './db'
+import { migrate } from './migrate'
+import { createRun } from './runs'
+import { claim, fireCron, processOne, reclaimStale, type WorkerOptions } from './worker'
+
+const ADMIN = process.env.TEST_ADMIN_URL ?? 'postgres://hooky:hooky@127.0.0.1:5433/postgres'
+const URL_ = process.env.TEST_DATABASE_URL ?? 'postgres://hooky:hooky@127.0.0.1:5433/hooky_test'
+
+let sql: Sql
+let target: ReturnType<typeof Bun.serve>
+let base = ''
+const hits: Record<string, number> = {}
+let dbReady = false
+
+beforeAll(async () => {
+  try {
+    const admin = new SQL(ADMIN)
+    const [exists] = await admin`select 1 from pg_database where datname = 'hooky_test'`
+    if (!exists) await admin.unsafe('create database hooky_test')
+    await admin.close()
+    sql = new SQL(URL_)
+    await migrate(sql)
+    dbReady = true
+  } catch (e) {
+    console.warn('Skipping database tests: Postgres is not reachable. Run `bun run db:up`.', e)
+  }
+  // A fake outside world for the actions to call
+  target = Bun.serve({
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname
+      hits[path] = (hits[path] ?? 0) + 1
+      if (path === '/flaky') return hits[path]! < 3 ? new Response('busy', { status: 503 }) : Response.json({ ok: true })
+      if (path === '/down') return new Response('down', { status: 500 })
+      if (path === '/bad') return new Response('nope', { status: 400 })
+      if (path === '/echo') return req.text().then((t) => new Response(t, { headers: { 'content-type': 'application/json' } }))
+      if (path === '/slow') return Bun.sleep(300).then(() => Response.json({ ok: true }))
+      return Response.json({ ok: true, path })
+    },
+  })
+  base = `http://127.0.0.1:${target.port}`
+})
+
+afterAll(async () => {
+  target?.stop(true)
+  if (dbReady) await sql.close()
+})
+
+beforeEach(async () => {
+  for (const k of Object.keys(hits)) delete hits[k]
+  if (!dbReady) return
+  await sql`truncate accounts, pipelines, runs, step_runs, logs, cron_ticks cascade`
+  await sql`insert into accounts (id) values (${DEV_ACCOUNT})`
+})
+
+const opts: WorkerOptions = { env: { allowPrivateNetwork: true, timeoutMs: 2000 }, backoff: [0, 0] }
+const step = (id: string, kind: Step['kind'], config: Record<string, string> = {}): Step => ({ id, kind, name: id, config, x: 0, y: 0 })
+
+async function pipeline(id: string, steps: Step[], edges: [string, string][], extra: { enabled?: boolean } = {}) {
+  const graph = { steps, edges: edges.map(([from, to], i) => ({ id: `e${i}`, from, to })) }
+  await sql`insert into pipelines (id, account_id, name, enabled, graph) values (${id}, ${DEV_ACCOUNT}, ${id}, ${extra.enabled !== false}, ${json(graph)}::text::jsonb)`
+}
+
+const diamond = (b: string, j = `${base}/ok`) =>
+  pipeline(
+    'p1',
+    [step('t', 'webhook', { path: '/in' }), step('a', 'http', { method: 'POST', url: `${base}/a`, body: '{"id":"{{trigger.id}}"}' }), step('b', 'http', { method: 'GET', url: b }), step('j', 'http', { method: 'POST', url: j, body: '{"a":{{steps.a.body}}}' })],
+    [['t', 'a'], ['t', 'b'], ['a', 'j'], ['b', 'j']],
+  )
+
+async function drain(workers = 1) {
+  for (let i = 0; i < 200; i++) {
+    const worked = await Promise.all(Array.from({ length: workers }, () => processOne(sql, opts)))
+    if (!worked.some(Boolean)) {
+      const [{ open }] = await sql`select count(*)::int as open from step_runs where status in ('queued', 'running')`
+      if (open === 0) return
+      await Bun.sleep(10)
+    }
+  }
+  throw new Error('Queue did not drain')
+}
+
+const statuses = async (runId: string) =>
+  Object.fromEntries((await sql`select step_id, status, attempts from step_runs where run_id = ${runId}`).map((r: { step_id: string; status: string; attempts: number }) => [r.step_id, `${r.status}:${r.attempts}`]))
+
+const dbTest = (name: string, fn: () => Promise<void>) => test(name, async () => (dbReady ? fn() : undefined))
+
+describe('worker', () => {
+  dbTest('runs a diamond: branches in parallel, the join after both, data passed along', async () => {
+    await diamond(`${base}/b`, `${base}/echo`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: { id: 'ord_1' } })
+    if (!r.ok) throw new Error(r.error)
+    // After the trigger, both branches are queued at once
+    await processOne(sql, opts)
+    const queued = await sql`select step_id from step_runs where run_id = ${r.runId} and status = 'queued' order by step_id`
+    expect(queued.map((q: { step_id: string }) => q.step_id)).toEqual(['a', 'b'])
+    await drain()
+    expect(await statuses(r.runId)).toEqual({ t: 'success:1', a: 'success:1', b: 'success:1', j: 'success:1' })
+    const [run] = await sql`select status from runs where id = ${r.runId}`
+    expect(run.status).toBe('success')
+    const [j] = await sql`select output from step_runs where run_id = ${r.runId} and step_id = 'j'`
+    expect((typeof j.output === 'string' ? JSON.parse(j.output) : j.output).body).toEqual({ a: { ok: true, path: '/a' } })
+  })
+
+  dbTest('retries 5xx with backoff and then succeeds', async () => {
+    await diamond(`${base}/flaky`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })
+    if (!r.ok) throw new Error(r.error)
+    await drain()
+    expect((await statuses(r.runId)).b).toBe('success:3')
+    const logs = await sql`select text from logs where run_id = ${r.runId} and step_id = 'b' order by id`
+    expect(logs.map((l: { text: string }) => l.text).filter((t: string) => t.startsWith('Retrying'))).toHaveLength(2)
+  })
+
+  dbTest('fails after 3 attempts and skips the join', async () => {
+    await diamond(`${base}/down`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })
+    if (!r.ok) throw new Error(r.error)
+    await drain()
+    expect(await statuses(r.runId)).toEqual({ t: 'success:1', a: 'success:1', b: 'failed:3', j: 'skipped:0' })
+    const [run] = await sql`select status, finished_at from runs where id = ${r.runId}`
+    expect(run.status).toBe('failed')
+    expect(run.finished_at).not.toBeNull()
+  })
+
+  dbTest('does not retry a 4xx', async () => {
+    await diamond(`${base}/bad`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })
+    if (!r.ok) throw new Error(r.error)
+    await drain()
+    expect((await statuses(r.runId)).b).toBe('failed:1')
+    expect(hits['/bad']).toBe(1)
+  })
+
+  dbTest('blocks private addresses unless allowed', async () => {
+    await diamond(`${base}/b`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })
+    if (!r.ok) throw new Error(r.error)
+    for (let i = 0; i < 20 && (await processOne(sql, { ...opts, env: { timeoutMs: 2000 } })); i++);
+    expect((await statuses(r.runId)).a).toBe('failed:1')
+    expect(hits['/a']).toBeUndefined()
+  })
+
+  dbTest('four workers on one queue run each step once', async () => {
+    await diamond(`${base}/b`, `${base}/j`)
+    const ids: string[] = []
+    for (let i = 0; i < 5; i++) {
+      const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: { i } })
+      if (r.ok) ids.push(r.runId)
+    }
+    await drain(4)
+    expect(hits['/a']).toBe(5)
+    expect(hits['/b']).toBe(5)
+    expect(hits['/j']).toBe(5)
+    const runs = await sql`select status from runs`
+    expect(runs.every((r: { status: string }) => r.status === 'success')).toBe(true)
+  })
+
+  dbTest('queues a step again when its lease expires, and drops the late result', async () => {
+    await diamond(`${base}/b`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })
+    if (!r.ok) throw new Error(r.error)
+    const c = await claim(sql, 1)
+    expect(c?.step_id).toBe('t')
+    await Bun.sleep(20)
+    expect(await reclaimStale(sql)).toBe(1)
+    await drain()
+    expect(await statuses(r.runId)).toEqual({ t: 'success:2', a: 'success:1', b: 'success:1', j: 'success:1' })
+  })
+
+  dbTest('stores graphs and payloads as jsonb objects, not strings', async () => {
+    await diamond(`${base}/b`)
+    const r = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: { id: 1 } })
+    if (!r.ok) throw new Error(r.error)
+    const [p] = await sql`select jsonb_typeof(graph) as g from pipelines where id = 'p1'`
+    const [run] = await sql`select jsonb_typeof(graph) as g, jsonb_typeof(payload) as p from runs where id = ${r.runId}`
+    expect([p.g, run.g, run.p]).toEqual(['object', 'object', 'object'])
+  })
+
+  dbTest('an idempotency key returns the same run', async () => {
+    await diamond(`${base}/b`)
+    const a = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {}, idempotencyKey: 'k1' })
+    const b = await createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {}, idempotencyKey: 'k1' })
+    expect(a.ok && b.ok && a.runId === b.runId && b.duplicate).toBe(true)
+  })
+
+  dbTest('enforces the monthly quota under concurrency', async () => {
+    await sql`update accounts set runs_per_month = 3`
+    await diamond(`${base}/b`)
+    const results = await Promise.all(Array.from({ length: 8 }, () => createRun(sql, { pipelineId: 'p1', trigger: 'webhook', payload: {} })))
+    expect(results.filter((r) => r.ok)).toHaveLength(3)
+    expect(results.filter((r) => !r.ok && r.status === 429)).toHaveLength(5)
+  })
+
+  dbTest('a disabled pipeline ignores events but runs by hand', async () => {
+    await pipeline('p2', [step('t', 'webhook', { path: '/' }), step('a', 'http', { url: `${base}/a` })], [['t', 'a']], { enabled: false })
+    expect((await createRun(sql, { pipelineId: 'p2', trigger: 'webhook', payload: {} })).ok).toBe(false)
+    expect((await createRun(sql, { pipelineId: 'p2', trigger: 'manual', payload: {} })).ok).toBe(true)
+  })
+
+  dbTest('fires a cron trigger once per minute across workers', async () => {
+    await pipeline('pc', [step('t', 'cron', { expr: '*/5 * * * *', tz: 'UTC' }), step('a', 'http', { url: `${base}/a` })], [['t', 'a']])
+    const at = new Date('2026-12-15T09:10:20Z')
+    const fired = await Promise.all([fireCron(sql, at), fireCron(sql, at), fireCron(sql, at)])
+    expect(fired.reduce((a, b) => a + b, 0)).toBe(1)
+    expect(await fireCron(sql, new Date('2026-12-15T09:11:00Z'))).toBe(0)
+  })
+})
+
+describe('api', () => {
+  dbTest('saves a pipeline, rejects a cycle, and accepts a webhook', async () => {
+    const routes = apiRoutes(sql)
+    const put = (id: string, body: unknown) =>
+      routes['/api/pipelines/:id'].PUT(Object.assign(new Request(`http://x/api/pipelines/${id}`, { method: 'PUT', body: JSON.stringify(body) }), { params: { id } }) as never)
+    const steps = [step('t', 'webhook', { path: '/orders' }), step('a', 'http', { url: `${base}/a` }), step('b', 'http', { url: `${base}/b` })]
+    const good = await put('pw', { name: 'Orders', steps, edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }] })
+    expect(good.status).toBe(201)
+    const cyclic = await put('pw', { name: 'Orders', steps, edges: [{ id: '1', from: 't', to: 'a' }, { id: '2', from: 'a', to: 'b' }, { id: '3', from: 'b', to: 'a' }] })
+    expect(cyclic.status).toBe(422)
+
+    const hook = (path: string) => routes['/h/*'].POST(new Request(`http://x/h/pw${path}`, { method: 'POST', body: '{"id":"o1"}' }))
+    expect((await hook('/wrong')).status).toBe(404)
+    const ok = await hook('/orders')
+    expect(ok.status).toBe(202)
+    const { runId } = (await ok.json()) as { runId: string }
+    await drain()
+    const detail = await routes['/api/runs/:id'].GET(Object.assign(new Request(`http://x/api/runs/${runId}`), { params: { id: runId } }) as never)
+    const body = (await detail.json()) as { status: string; payload: unknown; logs: unknown[] }
+    expect(body.status).toBe('success')
+    expect(body.payload).toEqual({ id: 'o1' })
+    expect(body.logs.length).toBeGreaterThan(2)
+  })
+})
+
+describe('pure parts', () => {
+  test('checkGraph rejects edges into a trigger and two triggers', () => {
+    const t = step('t', 'webhook'), a = step('a', 'http')
+    expect(checkGraph({ steps: [t, a], edges: [{ id: '1', from: 'a', to: 't' }] }, 12)).toContain('trigger')
+    expect(checkGraph({ steps: [t, step('u', 'cron')], edges: [] }, 12)).toContain('one trigger')
+    expect(checkGraph({ steps: [t, a], edges: [{ id: '1', from: 't', to: 'a' }] }, 1)).toContain('1 steps')
+    expect(checkGraph({ steps: [t, a], edges: [{ id: '1', from: 't', to: 'a' }] }, 12)).toBeNull()
+  })
+
+  test('render fills trigger and step values', () => {
+    expect(render('Order {{trigger.id}} for {{ trigger.total }} {{missing.x}}', { trigger: { id: 'o1', total: 12 }, steps: {} })).toBe('Order o1 for 12 ')
+    expect(render('{{steps.a.body}}', { trigger: {}, steps: { a: { body: { ok: true } } } })).toBe('{"ok":true}')
+  })
+
+  test('private address ranges are blocked', () => {
+    for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '0.0.0.0'])
+      expect(isPrivateAddress(ip)).toBe(true)
+    for (const ip of ['8.8.8.8', '1.1.1.1', '2606:4700::1111']) expect(isPrivateAddress(ip)).toBe(false)
+  })
+
+  test('cron fields, steps, ranges, time zones and the day rule', () => {
+    const weekdays9 = parseCron('0 9 * * 1-5')
+    expect(matches(weekdays9, new Date('2026-12-15T09:00:00Z'))).toBe(true) // Tuesday
+    expect(matches(weekdays9, new Date('2026-12-19T09:00:00Z'))).toBe(false) // Saturday
+    expect(matches(weekdays9, new Date('2026-12-15T09:00:00Z'), 'Asia/Kolkata')).toBe(false)
+    expect(matches(weekdays9, new Date('2026-12-15T03:30:00Z'), 'Asia/Kolkata')).toBe(true)
+    expect(matches(parseCron('*/15 * * * *'), new Date('2026-12-15T10:45:00Z'))).toBe(true)
+    expect(matches(parseCron('0 0 1 * 0'), new Date('2026-12-20T00:00:00Z'))).toBe(true) // a Sunday, not the 1st
+    expect(() => parseCron('61 * * * *')).toThrow()
+    expect(() => parseCron('* * *')).toThrow()
+  })
+})
