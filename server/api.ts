@@ -1,7 +1,11 @@
 import { SPECS } from '../src/lib/catalog'
 import { connectError, isTrigger, topoOrder } from '../src/lib/dag'
 import type { Pipeline, Step } from '../src/lib/types'
-import { cookieHeader, endSession, limiter, logIn, sessionFor, signUp, startSession, tokenFrom, type Session } from './auth'
+import { can, denied, isRole, type Permission } from '../src/lib/roles'
+import {
+  addMember, changeMember, cookieHeader, DEMO_USERS, demoUser, endSession, limiter, listMembers, logIn, MIN_PASSWORD, sessionFor, signUp, startSession,
+  tokenFrom, type Session,
+} from './auth'
 import { json, parse, type Sql } from './db'
 import { createRun, type Graph } from './runs'
 
@@ -65,7 +69,17 @@ function crossSite(req: Request) {
 
 const clientIp = (req: Request) => req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local'
 
-export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
+const me = (s: Session) => ({
+  id: s.userId,
+  email: s.email,
+  name: s.name,
+  role: s.role,
+  workspace: { id: s.accountId, name: s.accountName, plan: s.plan },
+})
+
+const NO_STORE = { 'cache-control': 'no-store' }
+
+export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean; demo?: boolean } = {}) {
   const loginLimit = limiter(10, 60_000)
 
   const guard = (h: (req: Req) => Promise<Response>) => async (req: Req) => {
@@ -77,16 +91,17 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
       return err(500, 'Internal error')
     }
   }
-  const authed = (h: (req: Req, s: Session) => Promise<Response>) =>
+  const authed = (h: (req: Req, s: Session) => Promise<Response>, need: Permission = 'view') =>
     guard(async (req) => {
       const s = await sessionFor(sql, tokenFrom(req))
-      return s ? h(req, s) : err(401, 'Sign in first')
+      if (!s) return err(401, 'Sign in first')
+      return can(s.role, need) ? h(req, s) : err(403, denied(need))
     })
 
   const withSession = async (userId: string, status = 200) => {
     const token = await startSession(sql, userId)
     const s = await sessionFor(sql, token)
-    return Response.json({ email: s!.email }, { status, headers: { 'set-cookie': cookieHeader(token, !!opts.secureCookies) } })
+    return Response.json(me(s!), { status, headers: { ...NO_STORE, 'set-cookie': cookieHeader(token, !!opts.secureCookies) } })
   }
 
   return {
@@ -95,9 +110,9 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
     '/api/auth/signup': {
       POST: guard(async (req) => {
         if (!loginLimit(`signup:${clientIp(req)}`)) return err(429, 'Too many attempts. Wait a minute.')
-        const b = (await readJson(req)) as { email?: unknown; password?: unknown } | Response
+        const b = (await readJson(req)) as { email?: unknown; password?: unknown; name?: unknown; workspace?: unknown } | Response
         if (b instanceof Response) return b
-        const r = await signUp(sql, b.email, b.password)
+        const r = await signUp(sql, b)
         return 'error' in r ? err(r.status, r.error) : withSession(r.userId, 201)
       }),
     },
@@ -117,7 +132,48 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
       }),
     },
     '/api/auth/me': {
-      GET: authed(async (_req, s) => Response.json({ email: s.email })),
+      GET: authed(async (_req, s) => Response.json(me(s), { headers: NO_STORE })),
+    },
+    // What the sign-in page may offer: demo roles only while DEMO_ACCOUNTS is on
+    '/api/auth/config': {
+      GET: async () => Response.json({ minPassword: MIN_PASSWORD, demo: opts.demo ? DEMO_USERS.map(({ role, name }) => ({ role, name })) : [] }),
+    },
+    '/api/auth/demo': {
+      POST: guard(async (req) => {
+        if (!opts.demo) return err(404, 'Demo accounts are off')
+        if (!loginLimit(`demo:${clientIp(req)}`)) return err(429, 'Too many attempts. Wait a minute.')
+        const b = (await readJson(req)) as { role?: unknown } | Response
+        if (b instanceof Response) return b
+        const userId = await demoUser(sql, b.role)
+        return userId ? withSession(userId) : err(404, 'No demo account for this role')
+      }),
+    },
+
+    '/api/team': {
+      GET: authed(async (_req, s) => {
+        const [acct] = await sql`select max_members from accounts where id = ${s.accountId}`
+        return Response.json({ members: await listMembers(sql, s.accountId), maxMembers: acct.max_members })
+      }),
+      POST: authed(async (req, s) => {
+        const b = (await readJson(req)) as Record<string, unknown> | Response
+        if (b instanceof Response) return b
+        const r = await addMember(sql, s.accountId, b)
+        return 'error' in r ? err(r.status, r.error) : Response.json(r.member, { status: 201 })
+      }, 'manage_members'),
+    },
+    '/api/team/:id': {
+      PATCH: authed(async (req, s) => {
+        const b = (await readJson(req)) as { role?: unknown } | Response
+        if (b instanceof Response) return b
+        if (!isRole(b.role)) return err(422, 'Pick a valid role')
+        const r = await changeMember(sql, s.accountId, req.params.id, { role: b.role })
+        return 'error' in r ? err(r.status, r.error) : new Response(null, { status: 204 })
+      }, 'manage_members'),
+      DELETE: authed(async (req, s) => {
+        if (req.params.id === s.userId) return err(409, 'You cannot remove yourself')
+        const r = await changeMember(sql, s.accountId, req.params.id, { remove: true })
+        return 'error' in r ? err(r.status, r.error) : new Response(null, { status: 204 })
+      }, 'manage_members'),
     },
 
     '/api/pipelines': {
@@ -158,11 +214,11 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
             returning *`
           return Response.json(pipelineOut(r), { status: 201 })
         })
-      }),
+      }, 'edit_pipelines'),
       DELETE: authed(async (req, s) => {
         const rows = await sql`delete from pipelines where id = ${req.params.id} and account_id = ${s.accountId} returning id`
         return rows.length ? new Response(null, { status: 204 }) : err(404, 'Pipeline not found')
-      }),
+      }, 'edit_pipelines'),
     },
 
     '/api/pipelines/:id/runs': {
@@ -171,7 +227,7 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
         if (body instanceof Response) return body
         const r = await createRun(sql, { pipelineId: req.params.id, accountId: s.accountId, trigger: 'manual', payload: body, idempotencyKey: req.headers.get('idempotency-key') })
         return r.ok ? Response.json({ runId: r.runId, duplicate: !!r.duplicate }, { status: r.duplicate ? 200 : 202 }) : err(r.status, r.error)
-      }),
+      }, 'run_pipelines'),
     },
 
     '/api/runs': {
@@ -195,6 +251,9 @@ export function apiRoutes(sql: Sql, opts: { secureCookies?: boolean } = {}) {
         return Response.json({ ...run, graph: parse(run.graph), payload: parse(run.payload), steps: steps.map((s: Record<string, unknown>) => ({ ...s, output: parse(s.output) })), logs })
       }),
     },
+
+    // Unknown API paths answer JSON, not the app's HTML
+    '/api/*': () => err(404, 'Not found'),
 
     // Webhook trigger: POST /h/<pipeline id>/<path from the trigger step>
     '/h/*': {

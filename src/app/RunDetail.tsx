@@ -4,7 +4,7 @@ import { SPECS } from '../lib/catalog'
 import { statusAt } from '../lib/engine'
 import { clock, duration, offset } from '../lib/format'
 import { navigate, useTicker } from '../lib/router'
-import { actions, isLive, useStore } from '../lib/store'
+import { actions, isLive, useCan, useStore } from '../lib/store'
 import type { Run } from '../lib/types'
 import { Button, KindTile, StatusBadge, StatusIcon, toast } from './ui'
 
@@ -12,6 +12,7 @@ export function RunDetail({ id }: { id: string }) {
   const run = useStore((s) => s.runs.find((r) => r.id === id))
   const pipelineExists = useStore((s) => !!run && s.pipelines.some((p) => p.id === run.pipelineId))
   const [picked, setPicked] = useState<string | null>(null)
+  const canRun = useCan('run_pipelines')
   const live = !!run && isLive(run)
   const now = useTicker(live, 50)
 
@@ -52,6 +53,7 @@ export function RunDetail({ id }: { id: string }) {
               <Button
                 variant="primary"
                 icon={RotateCcw}
+                hidden={!canRun}
                 disabled={live}
                 onClick={() => {
                   const r = actions.runPipeline(run.pipelineId)

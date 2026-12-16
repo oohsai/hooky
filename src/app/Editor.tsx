@@ -1,11 +1,11 @@
-import { ChevronLeft, Copy, Maximize2, Minus, Play, Plus, Trash2, TriangleAlert, X } from 'lucide-react'
+import { ChevronLeft, Copy, Lock, Maximize2, Minus, Play, Plus, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
 import { ACTIONS, SPECS, TRIGGERS } from '../lib/catalog'
 import { connectError, isTrigger, validate } from '../lib/dag'
 import { statusAt } from '../lib/engine'
 import { ago, duration } from '../lib/format'
 import { navigate, useTicker } from '../lib/router'
-import { FREE_PLAN, actions, isLive, makeStep, uid, useStore } from '../lib/store'
+import { FREE_PLAN, actions, isLive, makeStep, uid, useCan, useStore } from '../lib/store'
 import type { Pipeline, Run, Step, StepKind, StepStatus } from '../lib/types'
 import { Button, Glyph, KindTile, StatusBadge, StatusIcon, Toggle, toast } from './ui'
 
@@ -78,6 +78,8 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
   const [shownRunId, setShownRunId] = useState<string | null>(null)
   const canvas = useRef<HTMLDivElement>(null)
 
+  const canEdit = useCan('edit_pipelines')
+  const canRun = useCan('run_pipelines')
   const update = useCallback((fn: (p: Pipeline) => Pipeline) => actions.updatePipeline(p.id, fn), [p.id])
   const issues = useMemo(() => validate(p), [p])
   const unreachable = new Set(issues.map((i) => i.stepId).filter(Boolean))
@@ -289,17 +291,18 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
           className="title-input"
           value={p.name}
           aria-label="Pipeline name"
+          readOnly={!canEdit}
           onChange={(e) => update((x) => ({ ...x, name: e.target.value }))}
           onBlur={(e) => !e.target.value.trim() && update((x) => ({ ...x, name: 'Untitled pipeline' }))}
           size={Math.max(12, p.name.length + 1)}
         />
-        <span className="editor-bar__saved">Saved</span>
+        <span className="editor-bar__saved">{canEdit ? 'Saved' : 'View only'}</span>
         <div className="editor-bar__end">
           <label className="inline-toggle">
-            <Toggle on={p.enabled} label="Enabled" onChange={(v) => update((x) => ({ ...x, enabled: v }))} />
+            <Toggle on={p.enabled} disabled={!canEdit} label="Enabled" onChange={(v) => update((x) => ({ ...x, enabled: v }))} />
             {p.enabled ? 'Enabled' : 'Disabled'}
           </label>
-          <Button variant="primary" icon={Play} onClick={run} disabled={live}>
+          <Button variant="primary" icon={Play} onClick={run} disabled={live} hidden={!canRun}>
             {live ? 'Running' : 'Run now'}
           </Button>
         </div>
@@ -307,9 +310,19 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
 
       <div className="editor-body">
         <aside className="palette">
-          <PaletteGroup title="Triggers" kinds={TRIGGERS} onAdd={addStep} disabled={p.steps.some(isTrigger)} />
-          <PaletteGroup title="Actions" kinds={ACTIONS} onAdd={addStep} />
-          <p className="palette__hint">Drag a step onto the canvas, or click to add it after the selected step.</p>
+          {canEdit ? (
+            <>
+              <PaletteGroup title="Triggers" kinds={TRIGGERS} onAdd={addStep} disabled={p.steps.some(isTrigger)} />
+              <PaletteGroup title="Actions" kinds={ACTIONS} onAdd={addStep} />
+              <p className="palette__hint">Drag a step onto the canvas, or click to add it after the selected step.</p>
+            </>
+          ) : (
+            <div className="palette__locked">
+              <Glyph icon={Lock} />
+              <div className="palette__title">View only</div>
+              <p className="palette__hint">Your role can open pipelines and their runs. Ask an admin for the editor role to change them.</p>
+            </div>
+          )}
         </aside>
 
         <div
@@ -328,6 +341,7 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
           }}
           style={{ backgroundSize: `${gridSize}px ${gridSize}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
           data-wiring={wire ? 'true' : undefined}
+          data-readonly={canEdit ? undefined : 'true'}
         >
           <div className="world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
             <svg className="edges" width="1" height="1">
@@ -427,8 +441,11 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
 
         <aside className="inspector">
           {selectedStep ? (
-            <StepInspector key={selectedStep.id} p={p} step={selectedStep} run={shownRun} elapsed={elapsed} update={update} onDelete={removeSelection} />
+            <fieldset className="inspector__lock" disabled={!canEdit}>
+              <StepInspector key={selectedStep.id} p={p} step={selectedStep} run={shownRun} elapsed={elapsed} update={update} onDelete={removeSelection} />
+            </fieldset>
           ) : selectedEdge ? (
+            <fieldset className="inspector__lock" disabled={!canEdit}>
             <section className="inspector__section">
               <div className="inspector__title">Connection</div>
               <p className="inspector__text">
@@ -438,8 +455,9 @@ function EditorInner({ p, runs }: { p: Pipeline; runs: Run[] }) {
                 Delete connection
               </Button>
             </section>
+            </fieldset>
           ) : (
-            <PipelineInspector p={p} runs={runs} issues={issues.map((i) => i.text)} onSelect={(id) => setSel({ type: 'step', id })} />
+            <PipelineInspector p={p} runs={runs} issues={issues.map((i) => i.text)} onSelect={(id) => setSel({ type: 'step', id })} canEdit={canEdit} />
           )}
         </aside>
       </div>
@@ -571,7 +589,7 @@ function StepInspector({ p, step, run, elapsed, update, onDelete }: {
   )
 }
 
-function PipelineInspector({ p, runs, issues, onSelect }: { p: Pipeline; runs: Run[]; issues: string[]; onSelect: (id: string) => void }) {
+function PipelineInspector({ p, runs, issues, onSelect, canEdit }: { p: Pipeline; runs: Run[]; issues: string[]; onSelect: (id: string) => void; canEdit: boolean }) {
   const trigger = p.steps.find(isTrigger)
   return (
     <>
@@ -618,7 +636,7 @@ function PipelineInspector({ p, runs, issues, onSelect }: { p: Pipeline; runs: R
         )}
       </section>
 
-      <section className="inspector__section inspector__section--end">
+      <section className="inspector__section inspector__section--end" hidden={!canEdit}>
         <Button
           variant="danger"
           icon={Trash2}

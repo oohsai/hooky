@@ -1,12 +1,14 @@
-import { Activity, Gauge, Workflow, type LucideIcon } from 'lucide-react'
+import { Activity, Gauge, House, LogOut, Users, Workflow, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { initials, signOut, useAuth } from '../lib/auth'
+import { ROLE_LABEL } from '../lib/roles'
 import { navigate, usePath, useTicker } from '../lib/router'
 import { FREE_PLAN, isLive, runsThisMonth, useStore } from '../lib/store'
 import { Glyph, Meter } from './ui'
 
-function NavItem({ to, icon, label, count }: { to: string; icon: LucideIcon; label: string; count?: number }) {
+function NavItem({ to, icon, label, count, exact }: { to: string; icon: LucideIcon; label: string; count?: number; exact?: boolean }) {
   const path = usePath()
-  const active = path.startsWith(to)
+  const active = exact ? path === to : path.startsWith(to)
   return (
     <a
       href={to}
@@ -43,8 +45,10 @@ export function Shell({ children }: { children: ReactNode }) {
           hooky
         </a>
         <nav className="nav">
+          <NavItem to="/app" icon={House} label="Home" exact />
           <NavItem to="/app/pipelines" icon={Workflow} label="Pipelines" />
           <NavItem to="/app/runs" icon={Activity} label="Runs" count={live} />
+          <NavItem to="/app/team" icon={Users} label="Team" />
           <NavItem to="/app/usage" icon={Gauge} label="Usage" />
         </nav>
         <a
@@ -64,8 +68,40 @@ export function Shell({ children }: { children: ReactNode }) {
           <Meter value={used} max={FREE_PLAN.limits.runsPerMonth} />
           <div className="plan-card__hint">Runs this month</div>
         </a>
+        <UserCard />
       </aside>
       <main className="main">{children}</main>
+    </div>
+  )
+}
+
+function UserCard() {
+  const auth = useAuth()
+  if (auth.status !== 'signed-in') return null
+  const { user } = auth
+  return (
+    <div className="user-card">
+      <span className="avatar" aria-hidden>
+        {initials(user.name)}
+      </span>
+      <span className="user-card__who">
+        <span className="user-card__name">{user.name}</span>
+        <span className="user-card__meta">
+          {ROLE_LABEL[user.role]} · {user.workspace.name}
+        </span>
+      </span>
+      <button
+        type="button"
+        className="user-card__out"
+        title="Log out"
+        aria-label="Log out"
+        onClick={async () => {
+          await signOut()
+          navigate('/login')
+        }}
+      >
+        <Glyph icon={LogOut} />
+      </button>
     </div>
   )
 }

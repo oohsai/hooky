@@ -1,20 +1,25 @@
 import index from './index.html'
 import { apiRoutes } from '../server/api'
+import { seedDemo } from '../server/auth'
 import { connect } from '../server/db'
 import { migrate } from '../server/migrate'
 
-// The API and webhook endpoints need Postgres; without DATABASE_URL the UI still runs on local data
-let api = {}
-if (process.env.DATABASE_URL) {
-  const sql = connect()
-  await migrate(sql)
-  api = apiRoutes(sql, { secureCookies: process.env.NODE_ENV === 'production' })
+// Sign-in, the API and webhooks all need Postgres
+if (!process.env.DATABASE_URL) {
+  console.error('DATABASE_URL is not set. Copy .env.example to .env and run `bun run db:up`.')
+  process.exit(1)
 }
+
+const production = process.env.NODE_ENV === 'production'
+const demo = process.env.DEMO_ACCOUNTS === 'true'
+const sql = connect()
+await migrate(sql)
+if (demo) await seedDemo(sql)
 
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
-  routes: { ...api, '/*': index },
-  development: { hmr: true, console: true },
+  routes: { ...apiRoutes(sql, { secureCookies: production, demo }), '/*': index },
+  development: production ? false : { hmr: true, console: true },
 })
 
-console.log(`Hooky running at ${server.url}${process.env.DATABASE_URL ? ' (API on)' : ' (no DATABASE_URL: API off)'}`)
+console.log(`Hooky running at ${server.url}${demo ? ' (demo accounts on)' : ''}`)

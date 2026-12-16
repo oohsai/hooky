@@ -3,7 +3,7 @@ import { SPECS } from '../lib/catalog'
 import { isTrigger } from '../lib/dag'
 import { ago } from '../lib/format'
 import { navigate, useTicker } from '../lib/router'
-import { FREE_PLAN, actions, isLive, useStore } from '../lib/store'
+import { FREE_PLAN, actions, isLive, useCan, useStore } from '../lib/store'
 import { Button, KindTile, PageHeader, StatusIcon, Toggle, toast } from './ui'
 
 export function PipelinesPage() {
@@ -11,6 +11,8 @@ export function PipelinesPage() {
   const runs = useStore((s) => s.runs)
   const now = useTicker(runs.some((r) => isLive(r)), 500)
   const full = pipelines.length >= FREE_PLAN.limits.pipelines
+  const canEdit = useCan('edit_pipelines')
+  const canRun = useCan('run_pipelines')
 
   const create = () => {
     const id = actions.createPipeline()
@@ -21,18 +23,24 @@ export function PipelinesPage() {
   return (
     <div className="page">
       <PageHeader title="Pipelines" sub={`${pipelines.length} of ${FREE_PLAN.limits.pipelines} on the free plan`}>
-        <Button variant="primary" icon={Plus} onClick={create} disabled={full} title={full ? 'Pipeline limit reached' : undefined}>
-          New pipeline
-        </Button>
+        {canEdit && (
+          <Button variant="primary" icon={Plus} onClick={create} disabled={full} title={full ? 'Pipeline limit reached' : undefined}>
+            New pipeline
+          </Button>
+        )}
       </PageHeader>
 
       {pipelines.length === 0 ? (
         <div className="empty">
           <div className="empty__title">No pipelines yet</div>
           <p className="empty__text">A pipeline starts with a trigger, such as a webhook or a schedule, and runs actions after it.</p>
-          <Button variant="primary" icon={Plus} onClick={create}>
-            New pipeline
-          </Button>
+          {canEdit ? (
+            <Button variant="primary" icon={Plus} onClick={create}>
+              New pipeline
+            </Button>
+          ) : (
+            <p className="empty__text">Ask an editor or an admin to create the first one.</p>
+          )}
         </div>
       ) : (
         <div className="table pipelines-table">
@@ -76,12 +84,13 @@ export function PipelinesPage() {
                 </span>
                 <span className="cell-num">{own.length}</span>
                 <span onClick={(e) => e.stopPropagation()}>
-                  <Toggle on={p.enabled} label={`Enable ${p.name}`} onChange={(v) => actions.updatePipeline(p.id, (x) => ({ ...x, enabled: v }))} />
+                  <Toggle on={p.enabled} disabled={!canEdit} label={`Enable ${p.name}`} onChange={(v) => actions.updatePipeline(p.id, (x) => ({ ...x, enabled: v }))} />
                 </span>
                 <span className="cell-end" onClick={(e) => e.stopPropagation()}>
                   <Button
                     size="sm"
                     icon={Play}
+                    hidden={!canRun}
                     title="Run now"
                     aria-label={`Run ${p.name} now`}
                     onClick={() => {

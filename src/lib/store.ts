@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { SPECS } from './catalog'
 import { simulate } from './engine'
+import { can, denied, type Permission, type Role } from './roles'
 import type { Pipeline, Plan, Run, Step, StepKind } from './types'
 
 export const FREE_PLAN: Plan = {
@@ -126,8 +127,26 @@ export const useStore = <T,>(pick: (s: State) => T): T => useSyncExternalStore(s
 
 export const getState = () => state
 
+// The signed-in member's role. The store refuses what the role cannot do, as the API does
+let role: Role | null = null
+const roleListeners = new Set<() => void>()
+export function setRole(next: Role | null) {
+  role = next
+  roleListeners.forEach((l) => l())
+}
+export const allowed = (p: Permission) => can(role, p)
+export const useCan = (p: Permission) =>
+  useSyncExternalStore(
+    (l) => {
+      roleListeners.add(l)
+      return () => roleListeners.delete(l)
+    },
+    () => can(role, p),
+  )
+
 export const actions = {
   createPipeline(): string | null {
+    if (!allowed('edit_pipelines')) return null
     if (state.pipelines.length >= FREE_PLAN.limits.pipelines) return null
     const t = makeStep('webhook', 80, 200)
     const p: Pipeline = {
@@ -143,21 +162,25 @@ export const actions = {
     return p.id
   },
   updatePipeline(id: string, fn: (p: Pipeline) => Pipeline) {
+    if (!allowed('edit_pipelines')) return
     commit({ ...state, pipelines: state.pipelines.map((p) => (p.id === id ? { ...fn(p), updatedAt: Date.now() } : p)) })
   },
   deletePipeline(id: string) {
+    if (!allowed('edit_pipelines')) return
     commit({ pipelines: state.pipelines.filter((p) => p.id !== id), runs: state.runs.filter((r) => r.pipelineId !== id) })
   },
   /** Starts a run and returns its id, or an error message. */
   runPipeline(id: string): { runId: string } | { error: string } {
     const p = state.pipelines.find((x) => x.id === id)
     if (!p) return { error: 'Pipeline not found.' }
+    if (!allowed('run_pipelines')) return { error: denied('run_pipelines') }
     if (runsThisMonth() >= FREE_PLAN.limits.runsPerMonth) return { error: 'You used all runs in the free plan this month.' }
     const run = simulate(p, { seed: (Math.random() * 2 ** 31) | 0, now: Date.now(), id: uid('run') })
     commit({ ...state, runs: [run, ...state.runs] })
     return { runId: run.id }
   },
   reset() {
+    if (!allowed('manage_billing')) return
     commit(seed())
   },
 }

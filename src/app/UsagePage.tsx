@@ -1,10 +1,11 @@
 import { RotateCcw } from 'lucide-react'
-import { FREE_PLAN, actions, runsThisMonth, useStore } from '../lib/store'
+import { FREE_PLAN, actions, runsThisMonth, useCan, useStore } from '../lib/store'
 import { Button, Meter, PageHeader } from './ui'
 
 export function UsagePage() {
   const pipelines = useStore((s) => s.pipelines)
   const used = useStore(runsThisMonth)
+  const canReset = useCan('manage_billing')
   const biggest = Math.max(0, ...pipelines.map((p) => p.steps.length))
   const L = FREE_PLAN.limits
   const rows = [
@@ -33,7 +34,7 @@ export function UsagePage() {
         </div>
       </section>
 
-      <section className="card usage">
+      {canReset && <section className="card usage">
         <div className="usage__line">
           <div>
             <div className="usage__label">Demo data</div>
@@ -48,7 +49,7 @@ export function UsagePage() {
             Reset demo data
           </Button>
         </div>
-      </section>
+      </section>}
     </div>
   )
 }

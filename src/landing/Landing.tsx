@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react'
 import type { MouseEvent } from 'react'
 import { ACTIONS, SPECS, TRIGGERS } from '../lib/catalog'
+import { useAuth } from '../lib/auth'
 import { navigate } from '../lib/router'
 import { Button, KindTile } from '../app/ui'
 import { HeroDemo } from './HeroDemo'
@@ -11,13 +12,29 @@ const go = (to: string) => (e: MouseEvent) => {
 }
 
 export function Landing() {
+  const signedIn = useAuth().status === 'signed-in'
   return (
     <div className="landing">
       <header className="landing__nav">
         <a href="/" className="wordmark" onClick={go('/')}>
           hooky
         </a>
-        <Button onClick={() => navigate('/app/pipelines')}>Open the app</Button>
+        <nav className="landing__links">
+          {signedIn ? (
+            <Button variant="primary" onClick={() => navigate('/app')}>
+              Open the app
+            </Button>
+          ) : (
+            <>
+              <a className="link landing__login" href="/login" onClick={go('/login')}>
+                Log in
+              </a>
+              <Button variant="primary" onClick={() => navigate('/signup')}>
+                Start free
+              </Button>
+            </>
+          )}
+        </nav>
       </header>
 
       <section className="landing__hero">
@@ -27,11 +44,11 @@ export function Landing() {
           join, and every run keeps its logs and timing.
         </p>
         <div className="landing__cta">
-          <Button variant="primary" size="lg" onClick={() => navigate('/app/pipelines')}>
+          <Button variant="primary" size="lg" onClick={() => navigate(signedIn ? '/app/pipelines' : '/signup')}>
             Build a pipeline
           </Button>
-          <a className="link link--arrow" href="/app/runs" onClick={go('/app/runs')}>
-            See a run <ArrowRight size={14} strokeWidth={1.5} absoluteStrokeWidth />
+          <a className="link link--arrow" href="/login" onClick={go(signedIn ? '/app/runs' : '/login')}>
+            {signedIn ? 'See your runs' : 'Try a demo role'} <ArrowRight size={14} strokeWidth={1.5} absoluteStrokeWidth />
           </a>
         </div>
       </section>

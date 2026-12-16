@@ -4,6 +4,7 @@ import type { Step } from '../src/lib/types'
 import { apiRoutes, checkGraph } from './api'
 import { isPrivateAddress, render } from './actions'
 import { matches, parseCron } from './cron'
+import { seedDemo } from './auth'
 import { json, type Sql } from './db'
 import { migrate } from './migrate'
 import { createRun } from './runs'
@@ -283,6 +284,67 @@ describe('api', () => {
     expect((await call(routes, 'GET', '/api/auth/me', { cookie })).status).toBe(401)
     const [row] = await sql`select count(*)::int as n from sessions where token_hash = ${cookie.split('=')[1]!}`
     expect(row.n).toBe(0)
+  })
+
+  dbTest('roles limit what each member can do', async () => {
+    const routes = apiRoutes(sql)
+    const admin = await signUp(routes, 'ada@example.com')
+    const me = await (await call(routes, 'GET', '/api/auth/me', { cookie: admin })).json()
+    expect(me.role).toBe('admin')
+
+    const add = (email: string, role: string, cookie = admin) => call(routes, 'POST', '/api/team', { cookie, body: { email, name: email, role, password: 'first password 1' } })
+    expect((await add('ed@example.com', 'editor')).status).toBe(201)
+    expect((await add('vi@example.com', 'viewer')).status).toBe(201)
+    expect((await add('xx@example.com', 'owner')).status).toBe(422)
+    const login = async (email: string) => (await call(routes, 'POST', '/api/auth/login', { body: { email, password: 'first password 1' } })).headers.get('set-cookie')!.split(';')[0]!
+    const editor = await login('ed@example.com')
+    const viewer = await login('vi@example.com')
+
+    const graph = { name: 'P', steps: steps(), edges: [{ id: '1', from: 't', to: 'a' }] }
+    expect((await call(routes, 'PUT', '/api/pipelines/pr', { body: graph, cookie: viewer, params: { id: 'pr' } })).status).toBe(403)
+    expect((await call(routes, 'PUT', '/api/pipelines/pr', { body: graph, cookie: editor, params: { id: 'pr' } })).status).toBe(201)
+    expect((await call(routes, 'GET', '/api/pipelines/pr', { cookie: viewer, params: { id: 'pr' } })).status).toBe(200)
+    expect((await call(routes, 'POST', '/api/pipelines/pr/runs', { body: {}, cookie: viewer, params: { id: 'pr' } })).status).toBe(403)
+    expect((await call(routes, 'DELETE', '/api/pipelines/pr', { cookie: viewer, params: { id: 'pr' } })).status).toBe(403)
+
+    // Only admins manage the team, and the last admin stays
+    expect((await add('zz@example.com', 'viewer', editor)).status).toBe(403)
+    const team = (await (await call(routes, 'GET', '/api/team', { cookie: viewer })).json()) as { members: { id: string; email: string }[] }
+    expect(team.members.length).toBe(3)
+    const idOf = (email: string) => team.members.find((m) => m.email === email)!.id
+    expect((await call(routes, 'PATCH', `/api/team/${me.id}`, { cookie: admin, body: { role: 'viewer' }, params: { id: me.id } })).status).toBe(409)
+    expect((await call(routes, 'DELETE', `/api/team/${me.id}`, { cookie: admin, params: { id: me.id } })).status).toBe(409)
+
+    // A role change applies to the next request, without signing in again
+    const vid = idOf('vi@example.com')
+    expect((await call(routes, 'PATCH', `/api/team/${vid}`, { cookie: admin, body: { role: 'editor' }, params: { id: vid } })).status).toBe(204)
+    expect((await call(routes, 'POST', '/api/pipelines/pr/runs', { body: {}, cookie: viewer, params: { id: 'pr' } })).status).toBe(202)
+
+    // Removing a member ends their sessions
+    expect((await call(routes, 'DELETE', `/api/team/${vid}`, { cookie: admin, params: { id: vid } })).status).toBe(204)
+    expect((await call(routes, 'GET', '/api/auth/me', { cookie: viewer })).status).toBe(401)
+
+    // Another workspace cannot touch this team
+    const other = await signUp(routes, 'bo@example.com')
+    const eid = idOf('ed@example.com')
+    expect((await call(routes, 'PATCH', `/api/team/${eid}`, { cookie: other, body: { role: 'admin' }, params: { id: eid } })).status).toBe(404)
+  })
+
+  dbTest('demo sign-in works only when it is on', async () => {
+    const off = apiRoutes(sql)
+    expect((await call(off, 'POST', '/api/auth/demo', { body: { role: 'viewer' } })).status).toBe(404)
+    expect(((await (await call(off, 'GET', '/api/auth/config')).json()) as { demo: unknown[] }).demo.length).toBe(0)
+
+    await seedDemo(sql)
+    await seedDemo(sql) // twice is fine
+    const on = apiRoutes(sql, { demo: true })
+    const res = await call(on, 'POST', '/api/auth/demo', { body: { role: 'viewer' } })
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { role: string }).role).toBe('viewer')
+    expect((await call(on, 'POST', '/api/auth/demo', { body: { role: 'root' } })).status).toBe(404)
+    // A real account with a demo-looking role name is never reachable this way
+    const [{ n }] = await sql`select count(*)::int as n from users where demo`
+    expect(n).toBe(3)
   })
 })
 
